@@ -32,19 +32,28 @@ jobs:
           cat /etc/ssl/certs/ca-certificates.crt \
             intermediate.pem > bddk-ca.pem
 
-      - name: BDDK Aylik Veri Motoru
+      - name: Python Kutuphanesini Kur
+        run: |
+          python3 -m pip install openpyxl
+
+      - name: BDDK Aylik Veri Indirme
         run: |
           python3 bddk_aylik.py
 
-      - name: Aylik Dosyayi Kontrol Et
+      - name: BDDK Aylik Veri Dogrulama
         run: |
-          ls -lh aylik-test-*
-          file aylik-test-*
+          python3 bddk_aylik_okuyucu.py
 
-      - name: Aylik Test Dosyasini Sakla
+      - name: JSON Sonucunu Goster
+        run: |
+          cat aylik-test.json
+
+      - name: Aylik Test Dosyalarini Sakla
         uses: actions/upload-artifact@v4
         with:
           name: BDDK-Aylik-Test
-          path: aylik-test-*
+          path: |
+            aylik-test-*.xlsx
+            aylik-test.json
           retention-days: 7
           if-no-files-found: error

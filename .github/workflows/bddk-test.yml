@@ -32,17 +32,19 @@ jobs:
           cat /etc/ssl/certs/ca-certificates.crt \
             intermediate.pem > bddk-ca.pem
 
-      - name: BDDK Haftalik Veri Motoru
+      - name: BDDK Aylik Veri Motoru
         run: |
-          python3 bddk_motor.py
+          python3 bddk_aylik.py
 
-      - name: JSON Sonucunu Goster
+      - name: Aylik Dosyayi Kontrol Et
         run: |
-          cat haftalik-test.json
+          ls -lh aylik-test-*
+          file aylik-test-*
 
-      - name: Test Dosyasini Sakla
+      - name: Aylik Test Dosyasini Sakla
         uses: actions/upload-artifact@v4
         with:
-          name: BDDK-Haftalik-Test
-          path: haftalik-test.json
+          name: BDDK-Aylik-Test
+          path: aylik-test-*
           retention-days: 7
+          if-no-files-found: error

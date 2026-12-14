@@ -1,0 +1,1 @@
+# bddk-veri-merkezi

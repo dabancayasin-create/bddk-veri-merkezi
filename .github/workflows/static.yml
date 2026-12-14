@@ -1,0 +1,149 @@
+name: BDDK Merkezi Veri Yayini
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: bddk-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Proje Dosyalarini Al
+        uses: actions/checkout@v4
+
+      - name: GitHub Pages Hazirla
+        uses: actions/configure-pages@v5
+
+      - name: SSL Sertifika Zinciri
+        run: |
+          curl --fail --silent --show-error --location \
+            https://secure.globalsign.com/cacert/gsgccr46ovtlsca2025.crt \
+            -o intermediate.crt
+
+          openssl x509 -inform DER \
+            -in intermediate.crt \
+            -out intermediate.pem
+
+          openssl verify \
+            -CAfile /etc/ssl/certs/ca-certificates.crt \
+            intermediate.pem
+
+          cat /etc/ssl/certs/ca-certificates.crt \
+            intermediate.pem > bddk-ca.pem
+
+      - name: Python Kutuphanesini Kur
+        run: |
+          python3 -m pip install openpyxl
+
+      - name: Merkezi Veri Deposunu Olustur
+        run: |
+          mkdir -p public
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          from bddk_motor import haftalik_cek
+          from bddk_aylik import aylik_indir
+          from bddk_aylik_okuyucu import aylik_oku
+
+          hedef = Path("public")
+
+          def kaydet(ad, veri):
+              (hedef / ad).write_text(
+                  json.dumps(
+                      veri,
+                      ensure_ascii=False,
+                      indent=2
+                  ),
+                  encoding="utf-8"
+              )
+
+          print("49. HAFTA CEKILIYOR")
+          hafta49 = haftalik_cek("4.12.2026")
+
+          print("48. HAFTA CEKILIYOR")
+          hafta48 = haftalik_cek("27.11.2026")
+
+          print("EKIM 2026 CEKILIYOR")
+          dosya = aylik_indir(2026, 10)
+          aylik = aylik_oku(dosya, 2026, 10)
+
+          kaydet("haftalik.json", {
+              "kaynak": "BDDK",
+              "donemler": [hafta49, hafta48]
+          })
+
+          kaydet("aylik.json", {
+              "kaynak": "BDDK",
+              "donemler": [aylik]
+          })
+
+          kaydet("durum.json", {
+              "durum": "BASARILI",
+              "surum": "V4-Pilot",
+              "kaynak": "BDDK",
+              "guncelleme": datetime.now(
+                  ZoneInfo("Europe/Istanbul")
+              ).isoformat(),
+              "haftalik_donemler": [
+                  hafta49["tarih"],
+                  hafta48["tarih"]
+              ],
+              "aylik_donemler": [
+                  aylik["tarih"]
+              ],
+              "donem_sayisi": 3
+          })
+
+          print("MERKEZI VERI DEPOSU HAZIR")
+          PY
+
+          cat > public/index.html <<'HTML'
+          <!DOCTYPE html>
+          <html lang="tr">
+          <head>
+          <meta charset="UTF-8">
+          <title>BDDK Veri Merkezi</title>
+          </head>
+          <body>
+          <h1>BDDK Merkezi Veri Deposu V4</h1>
+          <p>Kamuyla paylasilan BDDK sektor verileri.</p>
+          <ul>
+          <li><a href="haftalik.json">Haftalik Veriler</a></li>
+          <li><a href="aylik.json">Aylik Veriler</a></li>
+          <li><a href="durum.json">Guncelleme Durumu</a></li>
+          </ul>
+          </body>
+          </html>
+          HTML
+
+      - name: Yayin Dosyalarini Hazirla
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Merkezi Verileri Yayinla
+        id: deployment
+        uses: actions/deploy-pages@v4

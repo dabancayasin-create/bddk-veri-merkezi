@@ -18,328 +18,145 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-
     outputs:
       changed: ${{ steps.update.outputs.changed }}
-
     steps:
       - name: Proje Dosyalarini Al
         uses: actions/checkout@v4
-
       - name: GitHub Pages Hazirla
         uses: actions/configure-pages@v5
-
       - name: SSL Sertifika Zinciri
         run: |
           curl --fail --silent --show-error --location \
             https://secure.globalsign.com/cacert/gsgccr46ovtlsca2025.crt \
             -o intermediate.crt
-
-          openssl x509 -inform DER \
-            -in intermediate.crt \
-            -out intermediate.pem
-
-          openssl verify \
-            -CAfile /etc/ssl/certs/ca-certificates.crt \
-            intermediate.pem
-
-          cat /etc/ssl/certs/ca-certificates.crt \
-            intermediate.pem > bddk-ca.pem
-
+          openssl x509 -inform DER -in intermediate.crt -out intermediate.pem
+          openssl verify -CAfile /etc/ssl/certs/ca-certificates.crt intermediate.pem
+          cat /etc/ssl/certs/ca-certificates.crt intermediate.pem > bddk-ca.pem
       - name: Python Kutuphanesini Kur
-        run: |
-          python3 -m pip install openpyxl
-
+        run: python3 -m pip install openpyxl
       - name: Akilli Veri Guncelleme
         id: update
         run: |
           mkdir -p public
-
           python3 - <<'PY'
           import json
           import os
-          import calendar
           import urllib.request
-
           from pathlib import Path
-          from datetime import datetime, date
+          from datetime import datetime, date, timedelta
           from zoneinfo import ZoneInfo
           from decimal import Decimal
-
           from bddk_motor import haftalik_cek, KALEMLER
           from bddk_aylik import aylik_indir
           from bddk_aylik_okuyucu import aylik_oku
+          from bddk_takvim import takvim_getir, gerekli_donemler
 
-          BASE = (
-              "https://dabancayasin-create.github.io"
-              "/bddk-veri-merkezi/"
-          )
-
-          hedef = Path("public")
-          simdi = datetime.now(ZoneInfo("Europe/Istanbul"))
+          BASE = 'https://dabancayasin-create.github.io/bddk-veri-merkezi/'
+          hedef = Path('public')
+          simdi = datetime.now(ZoneInfo('Europe/Istanbul'))
 
           def oku(ad):
-              req = urllib.request.Request(
-                  BASE + ad,
-                  headers={"Cache-Control": "no-cache"}
-              )
-
-              with urllib.request.urlopen(
-                  req, timeout=30
-              ) as r:
+              req = urllib.request.Request(BASE + ad, headers={'Cache-Control': 'no-cache'})
+              with urllib.request.urlopen(req, timeout=30) as r:
                   return json.load(r)
 
           def kaydet(ad, veri):
-              (hedef / ad).write_text(
-                  json.dumps(
-                      veri,
-                      ensure_ascii=False,
-                      indent=2
-                  ),
-                  encoding="utf-8"
-              )
-
-          def yayin_geldi(tarih):
-              zaman = datetime.fromisoformat(
-                  tarih + "T14:00:00+03:00"
-              )
-              return simdi >= zaman
+              (hedef / ad).write_text(json.dumps(veri, ensure_ascii=False, indent=2), encoding='utf-8')
 
           def gecerli(kayit, tarih, tur):
-              if kayit.get("tarih") != tarih:
+              if any(kayit.get(k) != v for k, v in {
+                  'tarih': tarih, 'kaynak': 'BDDK', 'bulten': tur,
+                  'birim': 'Milyon TL', 'taraf': 'Sektor'
+              }.items()):
                   return False
-
-              if kayit.get("kaynak") != "BDDK":
-                  return False
-
-              if kayit.get("bulten") != tur:
-                  return False
-
-              if kayit.get("birim") != "Milyon TL":
-                  return False
-
-              if kayit.get("taraf") != "Sektor":
-                  return False
-
               try:
-                  v = kayit["veriler"]
-
-                  if set(v) != set(KALEMLER):
-                      return False
-
-                  for k in KALEMLER:
-                      d = Decimal(v[k])
-                      if not d.is_finite() or d < 0:
-                          return False
-
-                  return True
-
+                  v = kayit['veriler']
+                  return set(v) == set(KALEMLER) and all(
+                      Decimal(v[k]).is_finite() and Decimal(v[k]) >= 0 for k in KALEMLER
+                  )
               except Exception:
                   return False
 
-          eski_hafta = oku("haftalik.json")
-          eski_ay = oku("aylik.json")
-          eski_durum = oku("durum.json")
+          eski_durum = oku('durum.json')
+          haftalar = {d['tarih']: d for d in oku('haftalik.json')['donemler']}
+          aylar = {d['tarih']: d for d in oku('aylik.json')['donemler']}
+          takvim = takvim_getir()
+          gerekli = gerekli_donemler(takvim, simdi)
+          gerekli_haftalar = [k['veri_tarihi'] for k in gerekli['haftalik']]
+          gerekli_aylar = [k['veri_tarihi'] for k in gerekli['aylik']]
 
-          haftalar = {
-              d["tarih"]: d
-              for d in eski_hafta["donemler"]
-          }
+          # Eksik veya eski takvimle mevcut yayini geriye goturme.
+          for tur, tarihler in [('haftalik', gerekli_haftalar), ('aylik', gerekli_aylar)]:
+              onceki = eski_durum[tur + '_donemler']
+              if onceki and max(tarihler) < max(onceki):
+                  raise ValueError('Takvim mevcut yayindan eski: ' + tur)
+              if not any(datetime.fromisoformat(k['yayin_zamani']) > simdi for k in takvim[tur]):
+                  print('UYARI: Gelecek yayin takvimi bulunamadi:', tur)
+          print('GEREKLI HAFTALAR:', gerekli_haftalar)
+          print('GEREKLI AYLAR:', gerekli_aylar)
 
-          aylar = {
-              d["tarih"]: d
-              for d in eski_ay["donemler"]
-          }
+          yeni = mevcut = 0
+          for tur, tarihler, depo in [('haftalik', gerekli_haftalar, haftalar), ('aylik', gerekli_aylar, aylar)]:
+              for tarih in tarihler:
+                  if tarih in depo and gecerli(depo[tarih], tarih, tur):
+                      print('MEVCUT:', tur, tarih)
+                      mevcut += 1
+                      continue
+                  print('YENI VERI CEKILIYOR:', tur, tarih)
+                  d = date.fromisoformat(tarih)
+                  if tur == 'haftalik':
+                      kayit = haftalik_cek(f'{d.day}.{d.month}.{d.year}')
+                  else:
+                      kayit = aylik_oku(aylik_indir(d.year, d.month), d.year, d.month)
+                  if not gecerli(kayit, tarih, tur):
+                      raise ValueError('Gecersiz veri: ' + tur + ' ' + tarih)
+                  depo[tarih] = kayit
+                  yeni += 1
 
-          # Veri tarihi, planlanan yayin tarihi
-          hafta_takvimi = [
-              ("2026-11-27", "2026-12-03"),
-              ("2026-12-04", "2026-12-10"),
-              ("2026-12-11", "2026-12-17"),
-              ("2026-12-18", "2026-12-24")
-          ]
-
-          ay_takvimi = [
-              ("2026-10-31", "2026-11-30")
-          ]
-
-          gerekli_haftalar = sorted(
-              [
-                  veri_tarihi
-                  for veri_tarihi, yayin_tarihi
-                  in hafta_takvimi
-                  if yayin_geldi(yayin_tarihi)
-              ],
-              reverse=True
-          )[:2]
-
-          gerekli_aylar = sorted(
-              [
-                  veri_tarihi
-                  for veri_tarihi, yayin_tarihi
-                  in ay_takvimi
-                  if yayin_geldi(yayin_tarihi)
-              ],
-              reverse=True
-          )[:1]
-
-          yeni_sayisi = 0
-          mevcut_sayisi = 0
-
-          for tarih in gerekli_haftalar:
-              if (
-                  tarih in haftalar
-                  and gecerli(
-                      haftalar[tarih], tarih, "haftalik"
-                  )
-              ):
-                  print("MEVCUT HAFTA:", tarih)
-                  mevcut_sayisi += 1
-                  continue
-
-              print("YENI HAFTA CEKILIYOR:", tarih)
-
-              d = date.fromisoformat(tarih)
-
-              kayit = haftalik_cek(
-                  f"{d.day}.{d.month}.{d.year}"
-              )
-
-              if not gecerli(kayit, tarih, "haftalik"):
-                  raise ValueError("Haftalik veri hatali")
-
-              haftalar[tarih] = kayit
-              yeni_sayisi += 1
-
-          for tarih in gerekli_aylar:
-              if (
-                  tarih in aylar
-                  and gecerli(
-                      aylar[tarih], tarih, "aylik"
-                  )
-              ):
-                  print("MEVCUT AY:", tarih)
-                  mevcut_sayisi += 1
-                  continue
-
-              print("YENI AY CEKILIYOR:", tarih)
-
-              d = date.fromisoformat(tarih)
-
-              dosya = aylik_indir(d.year, d.month)
-              kayit = aylik_oku(
-                  dosya, d.year, d.month
-              )
-
-              if not gecerli(kayit, tarih, "aylik"):
-                  raise ValueError("Aylik veri hatali")
-
-              aylar[tarih] = kayit
-              yeni_sayisi += 1
-
-          print("MEVCUT DONEM:", mevcut_sayisi)
-          print("YENI CEKILEN DONEM:", yeni_sayisi)
-
-          eski_h = sorted(
-              eski_durum["haftalik_donemler"]
-          )
-
-          eski_a = sorted(
-              eski_durum["aylik_donemler"]
-          )
-
-          degisti = (
-              yeni_sayisi > 0
-              or eski_h != sorted(gerekli_haftalar)
-              or eski_a != sorted(gerekli_aylar)
-              or eski_durum.get("surum") != "V4"
-          )
-
+          print('MEVCUT DONEM:', mevcut)
+          print('YENI CEKILEN DONEM:', yeni)
+          degisti = (yeni > 0 or sorted(gerekli_haftalar) != sorted(eski_durum['haftalik_donemler'])
+                     or sorted(gerekli_aylar) != sorted(eski_durum['aylik_donemler'])
+                     or eski_durum.get('takvim_kapsami') != 'BDDK-Resmi')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('changed=' + str(degisti).lower() + '\n')
           if not degisti:
-              print("TUM VERILER GUNCEL")
-              print("YENIDEN YAYINLAMA YOK")
-
-              with open(
-                  os.environ["GITHUB_OUTPUT"], "a"
-              ) as f:
-                  f.write("changed=false\n")
-
+              print('TUM VERILER GUNCEL')
+              print('YENIDEN YAYINLAMA YOK')
               raise SystemExit(0)
 
-          kaydet("haftalik.json", {
-              "kaynak": "BDDK",
-              "donemler": [
-                  haftalar[t]
-                  for t in gerekli_haftalar
-              ]
+          kaydet('haftalik.json', {'kaynak': 'BDDK', 'donemler': [haftalar[t] for t in gerekli_haftalar]})
+          kaydet('aylik.json', {'kaynak': 'BDDK', 'donemler': [aylar[t] for t in gerekli_aylar]})
+          kaydet('durum.json', {
+              'durum': 'BASARILI', 'surum': 'V4', 'kaynak': 'BDDK',
+              'guncelleme': simdi.isoformat(), 'haftalik_donemler': gerekli_haftalar,
+              'aylik_donemler': gerekli_aylar, 'donem_sayisi': len(gerekli_haftalar) + len(gerekli_aylar),
+              'yeni_cekilen': yeni, 'onbellekten_alinan': mevcut,
+              'takvim_kapsami': 'BDDK-Resmi'
           })
-
-          kaydet("aylik.json", {
-              "kaynak": "BDDK",
-              "donemler": [
-                  aylar[t]
-                  for t in gerekli_aylar
-              ]
-          })
-
-          kaydet("durum.json", {
-              "durum": "BASARILI",
-              "surum": "V4",
-              "kaynak": "BDDK",
-              "guncelleme": simdi.isoformat(),
-              "haftalik_donemler": gerekli_haftalar,
-              "aylik_donemler": gerekli_aylar,
-              "donem_sayisi": (
-                  len(gerekli_haftalar)
-                  + len(gerekli_aylar)
-              ),
-              "yeni_cekilen": yeni_sayisi,
-              "onbellekten_alinan": mevcut_sayisi,
-              "takvim_kapsami": "2026-Aralik-Pilot"
-          })
-
-          with open(
-              os.environ["GITHUB_OUTPUT"], "a"
-          ) as f:
-              f.write("changed=true\n")
-
-          print("MERKEZI VERI DEPOSU HAZIR")
+          print('MERKEZI VERI DEPOSU HAZIR')
           PY
-
           cat > public/index.html <<'HTML'
           <!DOCTYPE html>
-          <html lang="tr">
-          <head>
-          <meta charset="UTF-8">
-          <title>BDDK Veri Merkezi V4</title>
-          </head>
-          <body>
-          <h1>BDDK Merkezi Veri Deposu V4</h1>
-          <p>Otomatik veri guncelleme sistemi</p>
-          <ul>
-          <li><a href="haftalik.json">Haftalik Veriler</a></li>
+          <html lang="tr"><head><meta charset="UTF-8"><title>BDDK Veri Merkezi V4</title></head>
+          <body><h1>BDDK Merkezi Veri Deposu V4</h1><p>Otomatik veri guncelleme sistemi</p>
+          <ul><li><a href="haftalik.json">Haftalik Veriler</a></li>
           <li><a href="aylik.json">Aylik Veriler</a></li>
-          <li><a href="durum.json">Guncelleme Durumu</a></li>
-          </ul>
-          </body>
-          </html>
+          <li><a href="durum.json">Guncelleme Durumu</a></li></ul></body></html>
           HTML
-
       - name: Yayin Dosyalarini Hazirla
         if: steps.update.outputs.changed == 'true'
         uses: actions/upload-pages-artifact@v4
         with:
           path: public
-
   deploy:
     needs: build
     if: needs.build.outputs.changed == 'true'
     runs-on: ubuntu-latest
-
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
     steps:
       - name: Merkezi Verileri Yayinla
         id: deployment

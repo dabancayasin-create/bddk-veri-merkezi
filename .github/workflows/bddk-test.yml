@@ -32,28 +32,14 @@ jobs:
           cat /etc/ssl/certs/ca-certificates.crt \
             intermediate.pem > bddk-ca.pem
 
-      - name: Python Kutuphanesini Kur
+      - name: BDDK Takvim Motoru
         run: |
-          python3 -m pip install openpyxl
+          python3 bddk_takvim.py
 
-      - name: BDDK Aylik Veri Indirme
-        run: |
-          python3 bddk_aylik.py
-
-      - name: BDDK Aylik Veri Dogrulama
-        run: |
-          python3 bddk_aylik_okuyucu.py
-
-      - name: JSON Sonucunu Goster
-        run: |
-          cat aylik-test.json
-
-      - name: Aylik Test Dosyalarini Sakla
+      - name: Takvim Dosyasini Sakla
         uses: actions/upload-artifact@v4
         with:
-          name: BDDK-Aylik-Test
-          path: |
-            aylik-test-*.xlsx
-            aylik-test.json
+          name: BDDK-Takvim-Test
+          path: takvim-test.json
           retention-days: 7
           if-no-files-found: error

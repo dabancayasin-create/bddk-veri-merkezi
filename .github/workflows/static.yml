@@ -2,6 +2,8 @@ name: BDDK Merkezi Veri Yayini
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '17 12 * * *'
 
 permissions:
   contents: read
@@ -16,6 +18,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+
+    outputs:
+      changed: ${{ steps.update.outputs.changed }}
 
     steps:
       - name: Proje Dosyalarini Al
@@ -45,21 +50,44 @@ jobs:
         run: |
           python3 -m pip install openpyxl
 
-      - name: Merkezi Veri Deposunu Olustur
+      - name: Akilli Veri Guncelleme
+        id: update
         run: |
           mkdir -p public
 
           python3 - <<'PY'
           import json
-          from pathlib import Path
-          from datetime import datetime
-          from zoneinfo import ZoneInfo
+          import os
+          import calendar
+          import urllib.request
 
-          from bddk_motor import haftalik_cek
+          from pathlib import Path
+          from datetime import datetime, date
+          from zoneinfo import ZoneInfo
+          from decimal import Decimal
+
+          from bddk_motor import haftalik_cek, KALEMLER
           from bddk_aylik import aylik_indir
           from bddk_aylik_okuyucu import aylik_oku
 
+          BASE = (
+              "https://dabancayasin-create.github.io"
+              "/bddk-veri-merkezi/"
+          )
+
           hedef = Path("public")
+          simdi = datetime.now(ZoneInfo("Europe/Istanbul"))
+
+          def oku(ad):
+              req = urllib.request.Request(
+                  BASE + ad,
+                  headers={"Cache-Control": "no-cache"}
+              )
+
+              with urllib.request.urlopen(
+                  req, timeout=30
+              ) as r:
+                  return json.load(r)
 
           def kaydet(ad, veri):
               (hedef / ad).write_text(
@@ -71,42 +99,209 @@ jobs:
                   encoding="utf-8"
               )
 
-          print("49. HAFTA CEKILIYOR")
-          hafta49 = haftalik_cek("4.12.2026")
+          def yayin_geldi(tarih):
+              zaman = datetime.fromisoformat(
+                  tarih + "T14:00:00+03:00"
+              )
+              return simdi >= zaman
 
-          print("48. HAFTA CEKILIYOR")
-          hafta48 = haftalik_cek("27.11.2026")
+          def gecerli(kayit, tarih, tur):
+              if kayit.get("tarih") != tarih:
+                  return False
 
-          print("EKIM 2026 CEKILIYOR")
-          dosya = aylik_indir(2026, 10)
-          aylik = aylik_oku(dosya, 2026, 10)
+              if kayit.get("kaynak") != "BDDK":
+                  return False
+
+              if kayit.get("bulten") != tur:
+                  return False
+
+              if kayit.get("birim") != "Milyon TL":
+                  return False
+
+              if kayit.get("taraf") != "Sektor":
+                  return False
+
+              try:
+                  v = kayit["veriler"]
+
+                  if set(v) != set(KALEMLER):
+                      return False
+
+                  for k in KALEMLER:
+                      d = Decimal(v[k])
+                      if not d.is_finite() or d < 0:
+                          return False
+
+                  return True
+
+              except Exception:
+                  return False
+
+          eski_hafta = oku("haftalik.json")
+          eski_ay = oku("aylik.json")
+          eski_durum = oku("durum.json")
+
+          haftalar = {
+              d["tarih"]: d
+              for d in eski_hafta["donemler"]
+          }
+
+          aylar = {
+              d["tarih"]: d
+              for d in eski_ay["donemler"]
+          }
+
+          # Veri tarihi, planlanan yayin tarihi
+          hafta_takvimi = [
+              ("2026-11-27", "2026-12-03"),
+              ("2026-12-04", "2026-12-10"),
+              ("2026-12-11", "2026-12-17"),
+              ("2026-12-18", "2026-12-24")
+          ]
+
+          ay_takvimi = [
+              ("2026-10-31", "2026-11-30")
+          ]
+
+          gerekli_haftalar = sorted(
+              [
+                  veri_tarihi
+                  for veri_tarihi, yayin_tarihi
+                  in hafta_takvimi
+                  if yayin_geldi(yayin_tarihi)
+              ],
+              reverse=True
+          )[:2]
+
+          gerekli_aylar = sorted(
+              [
+                  veri_tarihi
+                  for veri_tarihi, yayin_tarihi
+                  in ay_takvimi
+                  if yayin_geldi(yayin_tarihi)
+              ],
+              reverse=True
+          )[:1]
+
+          yeni_sayisi = 0
+          mevcut_sayisi = 0
+
+          for tarih in gerekli_haftalar:
+              if (
+                  tarih in haftalar
+                  and gecerli(
+                      haftalar[tarih], tarih, "haftalik"
+                  )
+              ):
+                  print("MEVCUT HAFTA:", tarih)
+                  mevcut_sayisi += 1
+                  continue
+
+              print("YENI HAFTA CEKILIYOR:", tarih)
+
+              d = date.fromisoformat(tarih)
+
+              kayit = haftalik_cek(
+                  f"{d.day}.{d.month}.{d.year}"
+              )
+
+              if not gecerli(kayit, tarih, "haftalik"):
+                  raise ValueError("Haftalik veri hatali")
+
+              haftalar[tarih] = kayit
+              yeni_sayisi += 1
+
+          for tarih in gerekli_aylar:
+              if (
+                  tarih in aylar
+                  and gecerli(
+                      aylar[tarih], tarih, "aylik"
+                  )
+              ):
+                  print("MEVCUT AY:", tarih)
+                  mevcut_sayisi += 1
+                  continue
+
+              print("YENI AY CEKILIYOR:", tarih)
+
+              d = date.fromisoformat(tarih)
+
+              dosya = aylik_indir(d.year, d.month)
+              kayit = aylik_oku(
+                  dosya, d.year, d.month
+              )
+
+              if not gecerli(kayit, tarih, "aylik"):
+                  raise ValueError("Aylik veri hatali")
+
+              aylar[tarih] = kayit
+              yeni_sayisi += 1
+
+          print("MEVCUT DONEM:", mevcut_sayisi)
+          print("YENI CEKILEN DONEM:", yeni_sayisi)
+
+          eski_h = sorted(
+              eski_durum["haftalik_donemler"]
+          )
+
+          eski_a = sorted(
+              eski_durum["aylik_donemler"]
+          )
+
+          degisti = (
+              yeni_sayisi > 0
+              or eski_h != sorted(gerekli_haftalar)
+              or eski_a != sorted(gerekli_aylar)
+              or eski_durum.get("surum") != "V4"
+          )
+
+          if not degisti:
+              print("TUM VERILER GUNCEL")
+              print("YENIDEN YAYINLAMA YOK")
+
+              with open(
+                  os.environ["GITHUB_OUTPUT"], "a"
+              ) as f:
+                  f.write("changed=false\n")
+
+              raise SystemExit(0)
 
           kaydet("haftalik.json", {
               "kaynak": "BDDK",
-              "donemler": [hafta49, hafta48]
+              "donemler": [
+                  haftalar[t]
+                  for t in gerekli_haftalar
+              ]
           })
 
           kaydet("aylik.json", {
               "kaynak": "BDDK",
-              "donemler": [aylik]
+              "donemler": [
+                  aylar[t]
+                  for t in gerekli_aylar
+              ]
           })
 
           kaydet("durum.json", {
               "durum": "BASARILI",
-              "surum": "V4-Pilot",
+              "surum": "V4",
               "kaynak": "BDDK",
-              "guncelleme": datetime.now(
-                  ZoneInfo("Europe/Istanbul")
-              ).isoformat(),
-              "haftalik_donemler": [
-                  hafta49["tarih"],
-                  hafta48["tarih"]
-              ],
-              "aylik_donemler": [
-                  aylik["tarih"]
-              ],
-              "donem_sayisi": 3
+              "guncelleme": simdi.isoformat(),
+              "haftalik_donemler": gerekli_haftalar,
+              "aylik_donemler": gerekli_aylar,
+              "donem_sayisi": (
+                  len(gerekli_haftalar)
+                  + len(gerekli_aylar)
+              ),
+              "yeni_cekilen": yeni_sayisi,
+              "onbellekten_alinan": mevcut_sayisi,
+              "takvim_kapsami": "2026-Aralik-Pilot"
           })
+
+          with open(
+              os.environ["GITHUB_OUTPUT"], "a"
+          ) as f:
+              f.write("changed=true\n")
 
           print("MERKEZI VERI DEPOSU HAZIR")
           PY
@@ -116,11 +311,11 @@ jobs:
           <html lang="tr">
           <head>
           <meta charset="UTF-8">
-          <title>BDDK Veri Merkezi</title>
+          <title>BDDK Veri Merkezi V4</title>
           </head>
           <body>
           <h1>BDDK Merkezi Veri Deposu V4</h1>
-          <p>Kamuyla paylasilan BDDK sektor verileri.</p>
+          <p>Otomatik veri guncelleme sistemi</p>
           <ul>
           <li><a href="haftalik.json">Haftalik Veriler</a></li>
           <li><a href="aylik.json">Aylik Veriler</a></li>
@@ -131,12 +326,14 @@ jobs:
           HTML
 
       - name: Yayin Dosyalarini Hazirla
+        if: steps.update.outputs.changed == 'true'
         uses: actions/upload-pages-artifact@v4
         with:
           path: public
 
   deploy:
     needs: build
+    if: needs.build.outputs.changed == 'true'
     runs-on: ubuntu-latest
 
     environment:

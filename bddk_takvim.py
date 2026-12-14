@@ -88,10 +88,10 @@ def takvim_getir():
 
     for satir in parser.satirlar:
 
-        if len(satir) != 3:
-            continue
+        if len(satir) != 4:
+    continue
 
-        yayin, donem, yayim = satir
+    yayin, donem, yayim, veri_baslangic = satir
 
         if yayin not in (
             "Haftalık Bankacılık Sektörü Verileri",
